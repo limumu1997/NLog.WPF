@@ -1,5 +1,6 @@
 ﻿using NLog.Common;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
@@ -8,6 +9,7 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace NLog.WPF
 {
@@ -52,6 +54,23 @@ namespace NLog.WPF
             set { _MaxRowCount = value; }
         }
 
+        private double _FlushIntervalMs = 150;
+        [Description("How often, in milliseconds, queued log events are flushed to the UI. Coalesces bursts of logs into a single UI update."), Category("Data")]
+        [TypeConverter(typeof(DoubleConverter))]
+        public double FlushIntervalMs
+        {
+            get { return _FlushIntervalMs; }
+            set
+            {
+                _FlushIntervalMs = value;
+                if (_flushTimer != null)
+                    _flushTimer.Interval = TimeSpan.FromMilliseconds(value);
+            }
+        }
+
+        private readonly ConcurrentQueue<LogEventInfo> _pending = new();
+        private DispatcherTimer _flushTimer;
+
         public NlogRichTextBox()
         {
             InitializeComponent();
@@ -62,27 +81,30 @@ namespace NLog.WPF
                 {
                     target.LogReceived += LogReceived;
                 }
+
+                _flushTimer = new DispatcherTimer(DispatcherPriority.Background)
+                {
+                    Interval = TimeSpan.FromMilliseconds(_FlushIntervalMs)
+                };
+                _flushTimer.Tick += (_, _) => Flush();
+                _flushTimer.Start();
             }
             CommandBindings.Add(new CommandBinding(ClearCommand, ClearCommand_Executed));
         }
 
         private void UserControl_Loaded(object sender, RoutedEventArgs e)
         {
-            foreach (AsyncLogEventInfo logs in NlogViewerTarget.CachedLogs)
+            foreach (AsyncLogEventInfo logs in NlogViewerTarget.DrainCachedLogs())
             {
                 LogReceived(logs);
             }
         }
 
+        // Called on NLog worker threads. Keep it cheap and UI-free; the timer drains the queue.
         protected void LogReceived(AsyncLogEventInfo log)
         {
             if (NotShowLogMessage(log.LogEvent)) return;
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                SetupColors(log.LogEvent);
-                FormattedMessage(log.LogEvent);
-                ItemAdded(this, (NLogEvent)log.LogEvent);
-            }));
+            _pending.Enqueue(log.LogEvent);
         }
 
         private bool NotShowLogMessage(LogEventInfo logEventInfo)
@@ -93,31 +115,45 @@ namespace NLog.WPF
             }
             return false;
         }
-        
-        private void FormattedMessage(LogEventInfo logEventInfo)
+
+        private void Flush()
         {
-            string Time = logEventInfo.TimeStamp.ToString("yyyy-MM-dd HH:mm:ss.fff");
-            string LoggerName = logEventInfo.LoggerName;
-            string Level = logEventInfo.Level.ToString();
-            string Message = logEventInfo.Message;
-            string LogMsg = $"{Time} [{Level}] {Message}";
-            ShowMsg(LogMsg);
+            if (_pending.IsEmpty) return;
+
+            var blocks = richTextBox1.Document.Blocks;
+            bool added = false;
+            while (_pending.TryDequeue(out var logEvent))
+            {
+                blocks.Add(BuildParagraph(logEvent));
+                ItemAdded(this, (NLogEvent)logEvent);
+                added = true;
+            }
+
+            // Trim oldest lines instead of wiping the whole document.
+            while (MaxRowCount > 0 && blocks.Count > MaxRowCount && blocks.FirstBlock != null)
+                blocks.Remove(blocks.FirstBlock);
+
+            if (added)
+                richTextBox1.ScrollToEnd();
         }
 
-        private void ShowMsg(string msg)
+        private Paragraph BuildParagraph(LogEventInfo logEventInfo)
         {
-            if (richTextBox1.Document.Blocks.Count > MaxRowCount)
+            string time = logEventInfo.TimeStamp.ToString("yyyy-MM-dd HH:mm:ss.fff");
+            string level = logEventInfo.Level.ToString();
+            string message = logEventInfo.Message;
+            return new Paragraph(new Run($"{time} [{level}] {message}"))
             {
-                ClearMsg();
-            }
+                Foreground = GetForeground(logEventInfo.Level)
+            };
+        }
 
-            this.richTextBox1.AppendText(msg);
-            if (!msg.EndsWith(Environment.NewLine))
-            {
-                this.richTextBox1.AppendText(Environment.NewLine);
-            }
-
-            richTextBox1.ScrollToEnd();
+        private Brush GetForeground(LogLevel level)
+        {
+            if (level == LogLevel.Warn) return Brushes.Orange;
+            if (level == LogLevel.Error) return Brushes.Tomato;
+            if (level == LogLevel.Debug) return Brushes.LightGray;
+            return IsLightTheme ? Brushes.White : Brushes.Black;
         }
 
         public void ClearMsg()
@@ -128,30 +164,6 @@ namespace NLog.WPF
         private void ClearCommand_Executed(object sender, ExecutedRoutedEventArgs e)
         {
             ClearMsg();
-        }
-
-        private void SetupColors(LogEventInfo logEventInfo)
-        {
-            // 获取最后一个段落
-            if (richTextBox1.Document.Blocks.LastBlock is not Paragraph lastParagraph)
-                return;
-
-            if (logEventInfo.Level == LogLevel.Warn)
-            {
-                lastParagraph.Foreground = Brushes.Orange;
-            }
-            else if (logEventInfo.Level == LogLevel.Error)
-            {
-                lastParagraph.Foreground = Brushes.Tomato;
-            }
-            else if (logEventInfo.Level == LogLevel.Debug)
-            {
-                lastParagraph.Foreground = Brushes.LightGray;
-            }
-            else
-            {
-                lastParagraph.Foreground = IsLightTheme ? Brushes.White : Brushes.Black;
-            }
         }
 
     }

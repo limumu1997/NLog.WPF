@@ -1,10 +1,12 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Threading;
 using NLog;
 using NLog.Common;
 
@@ -87,6 +89,23 @@ namespace NLog.WPF
             set { _autoScrollToLast = value; }
         }
 
+        private double _FlushIntervalMs = 150;
+        [Description("How often, in milliseconds, queued log events are flushed to the UI. Coalesces bursts of logs into a single UI update."), Category("Data")]
+        [TypeConverter(typeof(DoubleConverter))]
+        public double FlushIntervalMs
+        {
+            get { return _FlushIntervalMs; }
+            set
+            {
+                _FlushIntervalMs = value;
+                if (_flushTimer != null)
+                    _flushTimer.Interval = TimeSpan.FromMilliseconds(value);
+            }
+        }
+
+        private readonly ConcurrentQueue<LogEventInfo> _pending = new();
+        private DispatcherTimer _flushTimer;
+
         public NlogListView()
         {
             IsTargetConfigured = false;
@@ -101,22 +120,43 @@ namespace NLog.WPF
                     IsTargetConfigured = true;
                     target.LogReceived += LogReceived;
                 }
+
+                _flushTimer = new DispatcherTimer(DispatcherPriority.Background)
+                {
+                    Interval = TimeSpan.FromMilliseconds(_FlushIntervalMs)
+                };
+                _flushTimer.Tick += (_, _) => Flush();
+                _flushTimer.Start();
             }
         }
 
+        // Called on NLog worker threads. Keep it cheap and UI-free; the timer drains the queue.
         protected void LogReceived(AsyncLogEventInfo log)
         {
-            NlogListViewModel vm = new NlogListViewModel(log.LogEvent);
+            _pending.Enqueue(log.LogEvent);
+        }
 
-            Dispatcher.BeginInvoke(new Action(() =>
+        private void Flush()
+        {
+            if (_pending.IsEmpty) return;
+
+            bool added = false;
+            while (_pending.TryDequeue(out var logEvent))
             {
-                if (MaxRowCount > 0 && LogEntries.Count >= MaxRowCount)
+                LogEntries.Add(new NlogListViewModel(logEvent));
+                ItemAdded(this, (NLogEvent)logEvent);
+                added = true;
+            }
+
+            if (MaxRowCount > 0 && LogEntries.Count > MaxRowCount)
+            {
+                int removeCount = LogEntries.Count - MaxRowCount;
+                for (int i = 0; i < removeCount; i++)
                     LogEntries.RemoveAt(0);
-                LogEntries.Add(vm);
-                if (AutoScrollToLast)
-                    ScrollToLast();
-                ItemAdded(this, (NLogEvent)log.LogEvent);
-            }));
+            }
+
+            if (added && AutoScrollToLast)
+                ScrollToLast();
         }
 
         public void Clear()
