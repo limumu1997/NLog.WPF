@@ -29,10 +29,26 @@ jobs:
         run: dotnet restore NLog.WPF/NLog.WPF.csproj
 
       - name: Pack
-        run: dotnet pack NLog.WPF/NLog.WPF.csproj -c Release -o artifacts -p:GeneratePackageOnBuild=false
+        run: dotnet pack NLog.WPF/NLog.WPF.csproj -c Release -o ${{ github.workspace }}/artifacts -p:GeneratePackageOnBuild=false
+
+      - name: List packages
+        shell: pwsh
+        run: Get-ChildItem -Path ${{ github.workspace }}/artifacts
 
       - name: Push to NuGet.org
-        run: dotnet nuget push "artifacts/*.nupkg" --api-key ${{ secrets.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
+        shell: pwsh
+        run: |
+          $pkgs = Get-ChildItem -Path ${{ github.workspace }}/artifacts -Filter *.nupkg
+          if (-not $pkgs) { throw "No .nupkg found in artifacts" }
+          foreach ($p in $pkgs) {
+            dotnet nuget push $p.FullName --api-key ${{ secrets.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
+          }
 
       - name: Push to GitHub Packages
-        run: dotnet nuget push "artifacts/*.nupkg" --api-key ${{ secrets.GITHUB_TOKEN }} --source https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json --skip-duplicate
+        shell: pwsh
+        run: |
+          $pkgs = Get-ChildItem -Path ${{ github.workspace }}/artifacts -Filter *.nupkg
+          if (-not $pkgs) { throw "No .nupkg found in artifacts" }
+          foreach ($p in $pkgs) {
+            dotnet nuget push $p.FullName --api-key ${{ secrets.GITHUB_TOKEN }} --source https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json --skip-duplicate
+          }
