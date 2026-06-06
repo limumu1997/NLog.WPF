@@ -11,6 +11,7 @@
 		<Company>iliotdotcn</Company>
 		<PackageDescription>NLog.WPF</PackageDescription>
 		<RepositoryUrl>https://github.com/limumu1997/NLog.WPF</RepositoryUrl>
+		<RepositoryType>git</RepositoryType>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
 		<PackageTags>NLog.WPF is a simple WPF-control to show NLog-logs. </PackageTags>

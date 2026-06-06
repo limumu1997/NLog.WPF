@@ -1,0 +1,38 @@
+name: Release
+
+# Publishes the NLog.WPF NuGet package to NuGet.org and GitHub Packages.
+# Trigger by pushing a version tag, e.g.:  git tag v1.3.0 && git push origin v1.3.0
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write   # required to publish to GitHub Packages
+
+jobs:
+  publish:
+    # WPF (net6.0-windows) can only be built on Windows.
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore
+        run: dotnet restore NLog.WPF/NLog.WPF.csproj
+
+      - name: Pack
+        run: dotnet pack NLog.WPF/NLog.WPF.csproj -c Release -o artifacts -p:GeneratePackageOnBuild=false
+
+      - name: Push to NuGet.org
+        run: dotnet nuget push "artifacts/*.nupkg" --api-key ${{ secrets.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+      - name: Push to GitHub Packages
+        run: dotnet nuget push "artifacts/*.nupkg" --api-key ${{ secrets.GITHUB_TOKEN }} --source https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json --skip-duplicate
